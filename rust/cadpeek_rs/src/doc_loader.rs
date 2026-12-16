@@ -1607,10 +1607,11 @@ pub fn rot_xy(x: f64, y: f64, cos_a: f64, sin_a: f64) -> (f64, f64) {
 pub(crate) fn compose_insert_mat_2d(
     parent: [f64; 6],
     ins: &acadrust::entities::Insert,
-    br: &acadrust::tables::BlockRecord,
+    doc: &CadDocument,
 ) -> [f64; 6] {
+    let base_pt = cad_kernel::block_base_point(doc, &ins.block_name);
     crate::transform::Mat4::from_affine2d(parent)
-        .child_insert_matrix(ins, br.base_point, 0, 0, None)
+        .child_insert_matrix(ins, base_pt, 0, 0, None)
         .to_affine2d()
 }
 

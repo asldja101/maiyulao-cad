@@ -1649,7 +1649,7 @@ pub fn extract_pmi_from_doc(
                 if let Some(br) = cad_kernel::resolve_insert_block(doc, ins) {
                     let (cells, _) = cad_kernel::expand_insert_cells_se3(
                         ins,
-                        br.base_point,
+                        cad_kernel::block_base_point(doc, &ins.block_name),
                         None,
                         cad_kernel::MAX_MINSERT_DIM,
                     );

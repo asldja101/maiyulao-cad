@@ -2880,7 +2880,7 @@ pub(crate) fn detect_dominant_text_angle_with_samples(
                 }
                 if check_block_expand(depth, &ins.block_name, stack) == BlockExpandGuard::Allow {
                     if let Some(br) = cad_kernel::resolve_insert_block(doc, ins) {
-                        let next_mat = compose_insert_mat_2d(mat, ins, br);
+                        let next_mat = compose_insert_mat_2d(mat, ins, doc);
                         stack.push(ins.block_name.clone());
                         for &bh in &br.entity_handles {
                             if let Some(be) = doc.get_entity(bh) {

@@ -322,7 +322,7 @@ pub fn extract_arrow_attributions_from_doc(
             return;
         };
         let local_mat =
-            crate::transform::Mat4::from_insert_cell(ins, br.base_point, 0, 0, None).to_affine2d();
+            crate::transform::Mat4::from_insert_cell(ins, cad_kernel::block_base_point(doc, &ins.block_name), 0, 0, None).to_affine2d();
         let cur = cad_kernel::compose_mat2d(parent_mat, local_mat);
 
         let xf_pt = |x: f64, y: f64| -> [f64; 2] {
