@@ -122,6 +122,11 @@ fn read_next_mcp_message_ex<R: BufRead>(
             }
             BoundedLineResult::Line => {}
         }
+        // Tolerate a UTF-8 BOM at the start of a line: some clients/proxies emit one
+        // at stream start, and treating it as a header byte blackholes the session.
+        if first_line.starts_with('\u{feff}') {
+            first_line = first_line.trim_start_matches('\u{feff}').to_string();
+        }
         let trimmed = first_line.trim();
         if trimmed.is_empty() {
             continue;
@@ -157,6 +162,21 @@ fn read_next_mcp_message_ex<R: BufRead>(
                 framing: WireFraming::ContentLength,
                 code: -32600,
                 recoverable: false,
+            });
+        }
+        // A non-JSON line that is not even shaped like a header (`Name: value`) can never
+        // become valid framing: treating it as a header start makes every subsequent
+        // newline-framed request get swallowed into the phantom header block, wedging
+        // the session silently. Error out immediately; only this one line was consumed,
+        // so the stream is still aligned and the session can continue.
+        if !trimmed.contains(':') {
+            return Err(McpFrameError {
+                message: format!(
+                    "Parse error: expected JSON-RPC message or Content-Length header, got '{trimmed}'"
+                ),
+                framing: WireFraming::Newline,
+                code: -32700,
+                recoverable: true,
             });
         }
         // Check for LSP/MCP Content-Length header framing
