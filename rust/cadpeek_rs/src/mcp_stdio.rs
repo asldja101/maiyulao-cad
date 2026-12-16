@@ -169,7 +169,9 @@ fn read_next_mcp_message_ex<R: BufRead>(
         // newline-framed request get swallowed into the phantom header block, wedging
         // the session silently. Error out immediately; only this one line was consumed,
         // so the stream is still aligned and the session can continue.
-        if !trimmed.contains(':') {
+        let lower = trimmed.to_ascii_lowercase();
+        let header_shaped = lower.starts_with("content-length:") || lower.starts_with("content-type:");
+        if !header_shaped {
             return Err(McpFrameError {
                 message: format!(
                     "Parse error: expected JSON-RPC message or Content-Length header, got '{trimmed}'"
