@@ -3215,6 +3215,13 @@ pub fn render_file_with_labels(
             return Err("InvalidBBox: bbox coordinates must be finite numbers".to_string());
         }
     }
+    // Fail fast before any rendering or image write: a labels output path that
+    // would be refused at export time must abort the whole command up front,
+    // otherwise the caller loses the pre-existing image at `out_path_str` even
+    // though the command reports an error.
+    if let Some(lp) = labels_path {
+        crate::svg_labels::check_labels_out_writable(Path::new(lp))?;
+    }
     let path = Path::new(path_str);
     let (doc, probe, doc_hit) = load_cached_doc(path)?;
     let prepared = PreparedLayout::prepare(&doc, path, layout_arg, auto_rotate, bbox_override.is_none())?;
