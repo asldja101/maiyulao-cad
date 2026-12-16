@@ -3220,6 +3220,18 @@ pub fn render_file_with_labels(
     // otherwise the caller loses the pre-existing image at `out_path_str` even
     // though the command reports an error.
     if let Some(lp) = labels_path {
+        // The image and the labels export cannot share one path: whichever is
+        // written second destroys the first, so reject the combination before
+        // either write happens.
+        let same_path = lp == out_path_str
+            || fs::canonicalize(lp).ok().zip(fs::canonicalize(out_path_str).ok())
+                .map(|(a, b)| a == b)
+                .unwrap_or(false);
+        if same_path {
+            return Err(format!(
+                "InvalidArgument: labels_json path {lp} must differ from the image output path"
+            ));
+        }
         crate::svg_labels::check_labels_out_writable(Path::new(lp))?;
     }
     let path = Path::new(path_str);
