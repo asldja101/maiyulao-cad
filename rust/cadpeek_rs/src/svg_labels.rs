@@ -495,6 +495,37 @@ impl<'a> LabelMeasurer<'a> {
 
 /// Export pixel-space bounding boxes for every visible text/annotation intersecting a rendered image.
 #[allow(clippy::too_many_arguments)]
+/// Preflight guard for the labels JSON output path.
+///
+/// Never clobber a pre-existing file that is not itself a labels JSON export:
+/// `labels_json` paths come from MCP/CLI callers and an existing unrelated file
+/// (user data) must not be silently overwritten. Re-writing a file this exporter
+/// previously produced is fine; the shape check requires the fields this exporter
+/// always writes (`labels` array, `label_count`, `cad_bbox`) so an unrelated JSON
+/// document that merely happens to have a `labels` array is still protected.
+pub(crate) fn check_labels_out_writable(out_path: &Path) -> Result<(), String> {
+    if !out_path.exists() {
+        return Ok(());
+    }
+    let overwrite_ok = fs::read_to_string(out_path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+        .map(|v| {
+            v.get("labels").and_then(|l| l.as_array()).is_some()
+                && v.get("label_count").is_some()
+                && v.get("cad_bbox").is_some()
+        })
+        .unwrap_or(false);
+    if overwrite_ok {
+        Ok(())
+    } else {
+        Err(format!(
+            "OutputExists: refusing to overwrite existing file {} because it is not a labels JSON export; choose another path or delete it first",
+            out_path.display()
+        ))
+    }
+}
+
 pub fn export_labels_json_rs(
     path_str: &str,
     out_json_path: &str,
@@ -844,23 +875,7 @@ pub(crate) fn export_labels_from_scene(
     };
     let json_str = serde_json::to_string_pretty(&payload)
         .map_err(|e| format!("Failed to serialize labels JSON: {e}"))?;
-    // Never clobber a pre-existing file that is not itself a labels JSON export:
-    // `labels_json` paths come from MCP/CLI callers and an existing unrelated file
-    // (user data) must not be silently overwritten. Re-writing a file this exporter
-    // previously produced (a JSON object with a top-level `labels` array) is fine.
-    if out_path.exists() {
-        let overwrite_ok = fs::read_to_string(out_path)
-            .ok()
-            .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
-            .map(|v| v.get("labels").and_then(|l| l.as_array()).is_some())
-            .unwrap_or(false);
-        if !overwrite_ok {
-            return Err(format!(
-                "OutputExists: refusing to overwrite existing file {} because it is not a labels JSON export; choose another path or delete it first",
-                out_path.display()
-            ));
-        }
-    }
+    check_labels_out_writable(out_path)?;
     fs::write(out_path, json_str)
         .map_err(|e| format!("Failed to write labels JSON {}: {e}", out_path.display()))?;
 
