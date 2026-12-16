@@ -507,13 +507,36 @@ pub(crate) fn check_labels_out_writable(out_path: &Path) -> Result<(), String> {
     if !out_path.exists() {
         return Ok(());
     }
-    // Only inspect regular files: opening a FIFO, socket or device for reading can
-    // block forever (a pipe with a consumer waits for its writer), and streaming
-    // labels JSON into such endpoints is a legitimate export target. Symlinks are
-    // followed, so a link to a regular victim file stays protected.
-    let is_regular = fs::metadata(out_path).map(|m| m.is_file()).unwrap_or(false);
+    // Only inspect regular files: opening a FIFO for reading can block forever
+    // (a pipe with a consumer waits for its writer), and streaming labels JSON
+    // into a pipe or /dev/null-style sink is a legitimate export target. Symlinks
+    // are followed, so a link to a regular victim file stays protected. Targets
+    // that can never accept a file write — directories, sockets, block devices —
+    // are rejected here instead of failing the export after the caller's image
+    // has already been rewritten.
+    let meta = fs::metadata(out_path).ok();
+    let is_regular = meta.as_ref().map(|m| m.is_file()).unwrap_or(false);
     if !is_regular {
-        return Ok(());
+        let writable_sink = {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::FileTypeExt;
+                meta.as_ref()
+                    .map(|m| m.file_type().is_fifo() || m.file_type().is_char_device())
+                    .unwrap_or(false)
+            }
+            #[cfg(not(unix))]
+            {
+                meta.is_some()
+            }
+        };
+        if writable_sink {
+            return Ok(());
+        }
+        return Err(format!(
+            "OutputExists: refusing to overwrite existing file {} because it is not a writable file target; choose another path or delete it first",
+            out_path.display()
+        ));
     }
     let overwrite_ok = fs::read_to_string(out_path)
         .ok()
