@@ -507,6 +507,14 @@ pub(crate) fn check_labels_out_writable(out_path: &Path) -> Result<(), String> {
     if !out_path.exists() {
         return Ok(());
     }
+    // Only inspect regular files: opening a FIFO, socket or device for reading can
+    // block forever (a pipe with a consumer waits for its writer), and streaming
+    // labels JSON into such endpoints is a legitimate export target. Symlinks are
+    // followed, so a link to a regular victim file stays protected.
+    let is_regular = fs::metadata(out_path).map(|m| m.is_file()).unwrap_or(false);
+    if !is_regular {
+        return Ok(());
+    }
     let overwrite_ok = fs::read_to_string(out_path)
         .ok()
         .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
