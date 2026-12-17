@@ -1407,7 +1407,8 @@ fn collect_raw_frame_candidates(
     cos_a: f64,
     sin_a: f64,
     do_rot: bool,
-    min_side: f64,
+    collection_min_side: f64,
+    stitch_min_side: f64,
 ) -> Vec<FrameCandidate> {
     let apply_r = |x: f64, y: f64| -> (f64, f64) {
         if do_rot {
@@ -1421,7 +1422,7 @@ fn collect_raw_frame_candidates(
     let mut raw_cands: Vec<FrameCandidate> = Vec::new();
     let mut h_lines: Vec<(f64, f64, f64, String)> = Vec::new();
     let mut v_lines: Vec<(f64, f64, f64, String)> = Vec::new();
-    let seg_min = (min_side * 0.20).max(1e-4);
+    let seg_min = (collection_min_side * 0.20).max(1e-4);
 
     let mut push_hv_seg = |p0: (f64, f64), p1: (f64, f64), ly: &str| {
         let dx = (p1.0 - p0.0).abs();
@@ -1460,7 +1461,7 @@ fn collect_raw_frame_candidates(
                         || (pts.len() >= 5
                             && (pts[0].0 - pts[pts.len() - 1].0)
                                 .hypot(pts[0].1 - pts[pts.len() - 1].1)
-                                <= min_side.max(1e-3) * 0.05);
+                                <= stitch_min_side.max(1e-3) * 0.05);
                     if is_closed {
                         if let Some(bb) = is_rect_vertices(&pts) {
                             raw_cands.push(FrameCandidate {
@@ -1503,7 +1504,7 @@ fn collect_raw_frame_candidates(
                         || (pts.len() >= 5
                             && (pts[0].0 - pts[pts.len() - 1].0)
                                 .hypot(pts[0].1 - pts[pts.len() - 1].1)
-                                <= min_side.max(1e-3) * 0.05);
+                                <= stitch_min_side.max(1e-3) * 0.05);
                     if is_closed {
                         if let Some(bb) = is_rect_vertices(&pts) {
                             raw_cands.push(FrameCandidate {
@@ -1536,7 +1537,7 @@ fn collect_raw_frame_candidates(
                         || (pts.len() >= 5
                             && (pts[0].0 - pts[pts.len() - 1].0)
                                 .hypot(pts[0].1 - pts[pts.len() - 1].1)
-                                <= min_side.max(1e-3) * 0.05);
+                                <= stitch_min_side.max(1e-3) * 0.05);
                     if is_closed {
                         if let Some(bb) = is_rect_vertices(&pts) {
                             raw_cands.push(FrameCandidate {
@@ -1601,18 +1602,18 @@ fn collect_raw_frame_candidates(
 
     // Stitch closed rectangular frames from 4 independent (or collinearly-broken) H/V edges.
     if h_lines.len() >= 2 && v_lines.len() >= 2 {
-        let coord_tol = (min_side * 0.015).max(1e-3);
-        let gap_tol = (min_side * 0.08).max(1e-2);
+        let coord_tol = (stitch_min_side * 0.015).max(1e-3);
+        let gap_tol = (stitch_min_side * 0.08).max(1e-2);
         let raw_v_lines = v_lines.clone();
         let merged_h = merge_collinear_axis_segments(h_lines, coord_tol, gap_tol);
         let merged_v = merge_collinear_axis_segments(v_lines, coord_tol, gap_tol);
         let mut h_lines: Vec<(f64, f64, f64, String)> = merged_h
             .into_iter()
-            .filter(|&(_, xa, xb, _)| (xb - xa) >= min_side * 0.85)
+            .filter(|&(_, xa, xb, _)| (xb - xa) >= collection_min_side * 0.85)
             .collect();
         let mut v_lines: Vec<(f64, f64, f64, String)> = merged_v
             .into_iter()
-            .filter(|&(_, ya, yb, _)| (yb - ya) >= min_side * 0.85)
+            .filter(|&(_, ya, yb, _)| (yb - ya) >= collection_min_side * 0.85)
             .collect();
         h_lines.sort_by(|a, b| (b.2 - b.1).total_cmp(&(a.2 - a.1)));
         // Sort vertical lines by `vx` ascending so `has_l` / `has_r` use O(log V) binary search
@@ -1662,7 +1663,7 @@ fn collect_raw_frame_candidates(
                     let ymax = y1.max(y2);
                     let h = ymax - ymin;
                     let w = 0.5 * (w1 + w2);
-                    if h < min_side || w < min_side {
+                    if h < collection_min_side || w < collection_min_side {
                         continue;
                     }
                     let asp = w.max(h) / w.min(h).max(1e-9);
@@ -1816,6 +1817,7 @@ pub fn detect_frames_from_loaded(
         sin_a,
         do_rot,
         collection_min_side,
+        min_side,
     );
 
     let (tiled_containers, tiled_members) = tiled_multi_sheet_container_members(&raw_cands);
@@ -5082,19 +5084,23 @@ mod tests {
         outer.is_closed = true;
         outer.vertices = vec![
             LwVertex::from_coords(0.0, 0.0),
-            LwVertex::from_coords(2800.0, 0.0),
-            LwVertex::from_coords(2800.0, 700.0),
+            LwVertex::from_coords(3300.0, 0.0),
+            LwVertex::from_coords(3300.0, 700.0),
             LwVertex::from_coords(0.0, 700.0),
         ];
         doc.add_entity(EntityType::LwPolyline(outer)).unwrap();
 
-        for (sheet_idx, x0) in [50.0, 950.0, 1850.0].into_iter().enumerate() {
+        for (sheet_idx, x0) in [50.0, 1200.0, 2350.0].into_iter().enumerate() {
             let x1 = x0 + 841.0;
             let y0 = 50.0;
             let y1 = 644.0;
+            let xmid = x0 + 400.0;
+            let xresume = xmid + 30.0;
             for (a, b) in [
-                ((x0, y0), (x1, y0)),
-                ((x0, y1), (x1, y1)),
+                ((x0, y0), (xmid, y0)),
+                ((xresume, y0), (x1, y0)),
+                ((x0, y1), (xmid, y1)),
+                ((xresume, y1), (x1, y1)),
                 ((x0, y0), (x0, y1)),
                 ((x1, y0), (x1, y1)),
             ] {
