@@ -671,42 +671,48 @@ fn tiled_multi_sheet_container_members(
         close(a.0, b.0) && close(a.1, b.1)
     }
 
-    // Group same-size rectangles once up front. Doing this per outer rectangle makes
-    // detail/table-heavy drawings cubic in the number of candidate rectangles.
+    // Group same-size rectangles once up front. Keep representative-centered groups in
+    // a small log-size grid so an unrelated detail rectangle sorted between sheet sizes
+    // cannot split the sheet group. Doing this per outer rectangle makes detail/table-heavy
+    // drawings cubic in the number of candidate rectangles.
     let sizes: Vec<(f64, f64)> = cands.iter().map(|c| normalized_size(c.bbox)).collect();
-    let mut order: Vec<usize> = (0..cands.len()).collect();
-    order.sort_by(|&a, &b| {
-        sizes[a]
-            .0
-            .total_cmp(&sizes[b].0)
-            .then_with(|| sizes[a].1.total_cmp(&sizes[b].1))
-    });
+    let ln_tol = 1.16_f64.ln();
+    let qdim = |v: f64| -> i64 { ((v.ln() / ln_tol).floor()).clamp(-1e9, 1e9) as i64 };
+    let mut rep_cells: HashMap<(i64, i64), Vec<usize>> = HashMap::new();
+    let mut cluster_reps: Vec<usize> = Vec::new();
     let mut cluster_id = vec![usize::MAX; cands.len()];
     let mut cluster_sizes: Vec<usize> = Vec::new();
-    let mut current: Vec<usize> = Vec::new();
-    let mut current_rep = usize::MAX;
-    for idx in order {
-        let matches_current =
-            current_rep != usize::MAX && size_similar_dims(sizes[current_rep], sizes[idx]);
-        if !matches_current {
-            if !current.is_empty() {
-                let id = cluster_sizes.len();
-                cluster_sizes.push(current.len());
-                for &member in &current {
-                    cluster_id[member] = id;
+    for (idx, &size) in sizes.iter().enumerate() {
+        let key = if size.0.is_finite() && size.1.is_finite() && size.0 > 0.0 && size.1 > 0.0 {
+            (qdim(size.0), qdim(size.1))
+        } else {
+            (i64::MAX, i64::MAX)
+        };
+        let mut assigned = usize::MAX;
+        'cell_search: for dx in -1..=1 {
+            for dy in -1..=1 {
+                let Some(reps) = rep_cells.get(&(key.0.saturating_add(dx), key.1.saturating_add(dy))) else {
+                    continue;
+                };
+                for &cid in reps {
+                    if size_similar_dims(sizes[cluster_reps[cid]], size) {
+                        assigned = cid;
+                        break 'cell_search;
+                    }
                 }
             }
-            current.clear();
-            current_rep = idx;
         }
-        current.push(idx);
-    }
-    if !current.is_empty() {
-        let id = cluster_sizes.len();
-        cluster_sizes.push(current.len());
-        for member in current {
-            cluster_id[member] = id;
-        }
+        let cid = if assigned != usize::MAX {
+            assigned
+        } else {
+            let cid = cluster_sizes.len();
+            cluster_sizes.push(0);
+            cluster_reps.push(idx);
+            rep_cells.entry(key).or_default().push(cid);
+            cid
+        };
+        cluster_id[idx] = cid;
+        cluster_sizes[cid] += 1;
     }
 
     let rt_items: Vec<GeomWithData<Rectangle<[f64; 2]>, usize>> = cands
@@ -4614,6 +4620,42 @@ mod tests {
         assert!(filtered.iter().all(|c| c.layer == "TK"));
         let deduped = deduplicate_nested_frames(filtered);
         assert_eq!(deduped.len(), 6);
+    }
+
+    #[test]
+    fn test_interleaved_detail_sizes_do_not_split_tiled_sheet_cluster() {
+        let mut cands = vec![FrameCandidate {
+            bbox: (0.0, 0.0, 700.0, 450.0),
+            source: "lwpolyline".to_string(),
+            layer: "0".to_string(),
+        }];
+        for (row, col, w) in [
+            (0, 0, 298.0),
+            (0, 1, 312.0),
+            (1, 0, 312.0),
+            (1, 1, 298.0),
+        ] {
+            let x = 35.0 + col as f64 * 330.0;
+            let y = 35.0 + row as f64 * 210.0;
+            cands.push(FrameCandidate {
+                bbox: (x, y, x + w, y + 190.0),
+                source: "lwpolyline".to_string(),
+                layer: "TK".to_string(),
+            });
+        }
+        // These narrow detail boxes sort between the slightly different sheet widths but
+        // must not split the compatible sheet-size cluster.
+        for x in [90.0, 420.0] {
+            cands.push(FrameCandidate {
+                bbox: (x, 250.0, x + 305.0, 300.0),
+                source: "line_rect".to_string(),
+                layer: "detail".to_string(),
+            });
+        }
+
+        let filtered = drop_tiled_multi_sheet_containers(cands);
+        assert!(!filtered.iter().any(|c| c.bbox == (0.0, 0.0, 700.0, 450.0)));
+        assert_eq!(filtered.iter().filter(|c| c.layer == "TK").count(), 4);
     }
 
     #[test]
