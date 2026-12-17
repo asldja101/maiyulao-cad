@@ -756,16 +756,42 @@ fn tiled_multi_sheet_container_members(
             }
         }
 
-        let mut cluster: Vec<usize> = Vec::new();
+        let mut best_members: Vec<usize> = Vec::new();
+        let mut best_nonoverlap_area = 0.0;
         for nested in nested_by_cluster.values() {
-            if nested.len() > cluster.len() {
-                cluster = nested.clone();
+            if nested.len() < 3 {
+                continue;
+            }
+            let mut ordered = nested.clone();
+            ordered.sort_by(|&a, &b| bbox_area(cands[b].bbox).total_cmp(&bbox_area(cands[a].bbox)));
+            let mut selected: Vec<usize> = Vec::new();
+            let mut covered_area = 0.0;
+            for idx in ordered {
+                let area = bbox_area(cands[idx].bbox);
+                let mut overlap = 0.0;
+                let mut duplicate = false;
+                for &prior in &selected {
+                    let prior_area = bbox_area(cands[prior].bbox);
+                    let inter = intersection_area(cands[idx].bbox, cands[prior].bbox);
+                    if inter / area.min(prior_area).max(1e-12) > 0.35 {
+                        duplicate = true;
+                        break;
+                    }
+                    overlap += inter;
+                }
+                if !duplicate {
+                    covered_area += (area - overlap).max(0.0);
+                    selected.push(idx);
+                }
+            }
+            if selected.len() >= 3 && covered_area > best_nonoverlap_area {
+                best_members = selected;
+                best_nonoverlap_area = covered_area;
             }
         }
-        let tiled_area: f64 = cluster.iter().map(|&idx| bbox_area(cands[idx].bbox)).sum();
-        if cluster.len() >= 3 && tiled_area / outer_area >= 0.25 {
+        if best_members.len() >= 3 && best_nonoverlap_area / outer_area >= 0.25 {
             containers.insert(outer_idx);
-            members.extend(cluster);
+            members.extend(best_members);
         }
     }
     (containers, members)
@@ -4617,6 +4643,33 @@ mod tests {
         assert_eq!(fr.frame_count, 1);
         assert_eq!(fr.frames[0].width, 841.0);
         assert_eq!(fr.frames[0].height, 594.0);
+    }
+
+    #[test]
+    fn test_double_line_detail_rectangles_do_not_count_as_extra_sheets() {
+        let mut cands = vec![FrameCandidate {
+            bbox: (0.0, 0.0, 841.0, 594.0),
+            source: "lwpolyline".to_string(),
+            layer: "TK".to_string(),
+        }];
+        for x in [80.0, 380.0] {
+            cands.push(FrameCandidate {
+                bbox: (x, 300.0, x + 250.0, 480.0),
+                source: "line_rect".to_string(),
+                layer: "0".to_string(),
+            });
+            cands.push(FrameCandidate {
+                bbox: (x + 5.0, 305.0, x + 245.0, 475.0),
+                source: "line_rect".to_string(),
+                layer: "0".to_string(),
+            });
+        }
+
+        let filtered = drop_tiled_multi_sheet_containers(cands);
+        assert_eq!(filtered.len(), 5);
+        let deduped = deduplicate_nested_frames(filtered);
+        assert_eq!(deduped.len(), 1);
+        assert_eq!(deduped[0].bbox, (0.0, 0.0, 841.0, 594.0));
     }
 
     #[test]
