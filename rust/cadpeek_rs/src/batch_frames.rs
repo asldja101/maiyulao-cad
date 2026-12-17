@@ -650,29 +650,95 @@ fn block_looks_like_border_rec(
 fn tiled_multi_sheet_container_members(
     cands: &[FrameCandidate],
 ) -> (HashSet<usize>, HashSet<usize>) {
-    fn size_similar(a: (f64, f64, f64, f64), b: (f64, f64, f64, f64)) -> bool {
-        let aw = a.2 - a.0;
-        let ah = a.3 - a.1;
-        let bw = b.2 - b.0;
-        let bh = b.3 - b.1;
-        if aw <= 1e-9 || ah <= 1e-9 || bw <= 1e-9 || bh <= 1e-9 {
+    fn normalized_size(bbox: (f64, f64, f64, f64)) -> (f64, f64) {
+        let w = bbox.2 - bbox.0;
+        let h = bbox.3 - bbox.1;
+        if w >= h {
+            (w, h)
+        } else {
+            (h, w)
+        }
+    }
+
+    fn size_similar_dims(a: (f64, f64), b: (f64, f64)) -> bool {
+        if a.0 <= 1e-9 || a.1 <= 1e-9 || b.0 <= 1e-9 || b.1 <= 1e-9 {
             return false;
         }
         let close = |x: f64, y: f64| {
             let ratio = x.max(y) / x.min(y).max(1e-9);
             (0.86..=1.16).contains(&ratio)
         };
-        (close(aw, bw) && close(ah, bh)) || (close(aw, bh) && close(ah, bw))
+        close(a.0, b.0) && close(a.1, b.1)
     }
+
+    // Group same-size rectangles once up front. Doing this per outer rectangle makes
+    // detail/table-heavy drawings cubic in the number of candidate rectangles.
+    let sizes: Vec<(f64, f64)> = cands.iter().map(|c| normalized_size(c.bbox)).collect();
+    let mut order: Vec<usize> = (0..cands.len()).collect();
+    order.sort_by(|&a, &b| {
+        sizes[a]
+            .0
+            .total_cmp(&sizes[b].0)
+            .then_with(|| sizes[a].1.total_cmp(&sizes[b].1))
+    });
+    let mut cluster_id = vec![usize::MAX; cands.len()];
+    let mut cluster_sizes: Vec<usize> = Vec::new();
+    let mut current: Vec<usize> = Vec::new();
+    let mut current_rep = usize::MAX;
+    for idx in order {
+        let matches_current =
+            current_rep != usize::MAX && size_similar_dims(sizes[current_rep], sizes[idx]);
+        if !matches_current {
+            if !current.is_empty() {
+                let id = cluster_sizes.len();
+                cluster_sizes.push(current.len());
+                for &member in &current {
+                    cluster_id[member] = id;
+                }
+            }
+            current.clear();
+            current_rep = idx;
+        }
+        current.push(idx);
+    }
+    if !current.is_empty() {
+        let id = cluster_sizes.len();
+        cluster_sizes.push(current.len());
+        for member in current {
+            cluster_id[member] = id;
+        }
+    }
+
+    let rt_items: Vec<GeomWithData<Rectangle<[f64; 2]>, usize>> = cands
+        .iter()
+        .enumerate()
+        .map(|(idx, c)| {
+            GeomWithData::new(
+                Rectangle::from_corners([c.bbox.0, c.bbox.1], [c.bbox.2, c.bbox.3]),
+                idx,
+            )
+        })
+        .collect();
+    let rt = RTree::bulk_load(rt_items);
 
     let mut containers = HashSet::new();
     let mut members = HashSet::new();
     for (outer_idx, outer) in cands.iter().enumerate() {
         let outer_area = bbox_area(outer.bbox).max(1e-12);
         let outer_pad = (outer.bbox.2 - outer.bbox.0).max(outer.bbox.3 - outer.bbox.1) * 0.01;
-        let mut nested: Vec<usize> = Vec::new();
-        for (inner_idx, inner) in cands.iter().enumerate() {
+        let outer_env = AABB::from_corners(
+            [outer.bbox.0 - outer_pad, outer.bbox.1 - outer_pad],
+            [outer.bbox.2 + outer_pad, outer.bbox.3 + outer_pad],
+        );
+        let mut nested_by_cluster: HashMap<usize, Vec<usize>> = HashMap::new();
+        for hit in rt.locate_in_envelope_intersecting(outer_env) {
+            let inner_idx = hit.data;
             if inner_idx == outer_idx {
+                continue;
+            }
+            let inner = &cands[inner_idx];
+            let cid = cluster_id[inner_idx];
+            if cid == usize::MAX || cluster_sizes[cid] < 3 {
                 continue;
             }
             let inner_area = bbox_area(inner.bbox);
@@ -686,19 +752,14 @@ fn tiled_multi_sheet_container_members(
                 && inner.bbox.2 <= outer.bbox.2 + outer_pad
                 && inner.bbox.3 <= outer.bbox.3 + outer_pad;
             if inside_outer && inter / inner_area.max(1e-12) > 0.88 {
-                nested.push(inner_idx);
+                nested_by_cluster.entry(cid).or_default().push(inner_idx);
             }
         }
 
         let mut cluster: Vec<usize> = Vec::new();
-        for &seed in &nested {
-            let seed_members: Vec<usize> = nested
-                .iter()
-                .copied()
-                .filter(|&idx| size_similar(cands[seed].bbox, cands[idx].bbox))
-                .collect();
-            if seed_members.len() > cluster.len() {
-                cluster = seed_members;
+        for nested in nested_by_cluster.values() {
+            if nested.len() > cluster.len() {
+                cluster = nested.clone();
             }
         }
         let tiled_area: f64 = cluster.iter().map(|&idx| bbox_area(cands[idx].bbox)).sum();
@@ -1499,7 +1560,15 @@ fn collect_raw_frame_candidates(
                 if vx > x_target + tol {
                     break;
                 }
-                if vy0 <= ymin + tol && vy1 >= ymax - tol {
+                // The vertical sides must terminate near the horizontal pair, not merely
+                // cross it. Otherwise a full-height detail/table side rail validates every
+                // pair of horizontal rows as a separate rectangle (O(H^2) candidates).
+                let reach_slack = (ymax - ymin) * 0.08 + tol;
+                if vy0 <= ymin + tol
+                    && vy1 >= ymax - tol
+                    && vy0 >= ymin - reach_slack
+                    && vy1 <= ymax + reach_slack
+                {
                     return true;
                 }
             }
@@ -4497,6 +4566,57 @@ mod tests {
         let tiled = [member.bbox];
         assert!(passes_frame_geometry_filter(&member, 500.0, 4_000_000.0, &tiled));
         assert!(!passes_frame_geometry_filter(&member, 500.0, 4_000_000.0, &[]));
+    }
+
+    #[test]
+    fn test_dense_detail_table_rectangles_do_not_demote_parent_sheet() {
+        use acadrust::entities::{Line, LwPolyline, LwVertex, Text};
+        use acadrust::Vector3;
+
+        let mut doc = CadDocument::new();
+        doc.header.insertion_units = 4;
+        let mut sheet = LwPolyline::new();
+        sheet.is_closed = true;
+        sheet.vertices = vec![
+            LwVertex::from_coords(0.0, 0.0),
+            LwVertex::from_coords(841.0, 0.0),
+            LwVertex::from_coords(841.0, 594.0),
+            LwVertex::from_coords(0.0, 594.0),
+        ];
+        doc.add_entity(EntityType::LwPolyline(sheet)).unwrap();
+
+        let x0 = 80.0;
+        let x1 = 330.0;
+        let y0 = 300.0;
+        let row_h = 1.8;
+        let y1 = y0 + 99.0 * row_h;
+        for i in 0..100 {
+            let y = y0 + i as f64 * row_h;
+            doc.add_entity(EntityType::Line(Line::from_coords(x0, y, 0.0, x1, y, 0.0)))
+                .unwrap();
+        }
+        for x in [x0, x1] {
+            doc.add_entity(EntityType::Line(Line::from_coords(x, y0, 0.0, x, y1, 0.0)))
+                .unwrap();
+        }
+        for text_idx in 0..3 {
+            doc.add_entity(EntityType::Text(
+                Text::with_value(
+                    format!("T{text_idx}"),
+                    Vector3::new(500.0, 100.0 + text_idx as f64 * 20.0, 0.0),
+                )
+                .with_height(3.0),
+            ))
+            .unwrap();
+        }
+
+        let probe = crate::ProbeInfo::default();
+        let ins = inspect_doc_rs("dense_table_test.dxf", &doc, probe, "Model", false).unwrap();
+        let fr =
+            detect_frames_from_loaded("dense_table_test.dxf", &doc, &ins, "Model", false).unwrap();
+        assert_eq!(fr.frame_count, 1);
+        assert_eq!(fr.frames[0].width, 841.0);
+        assert_eq!(fr.frames[0].height, 594.0);
     }
 
     #[test]
