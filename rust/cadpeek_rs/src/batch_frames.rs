@@ -686,10 +686,10 @@ fn tiled_multi_sheet_container_members(
         };
         let short_side = (bbox.2 - bbox.0).abs().min((bbox.3 - bbox.1).abs());
         // Across paper scales, frame short sides cluster around 100-200x annotation
-        // height. A wide band keeps scaled drawings safe while excluding table strips,
-        // whose row pitch is ordinarily only a few text heights.
+        // height. Only impose a lower bound: large sheets with small annotation text
+        // are valid, while table-row strips are ordinarily only a few text heights tall.
         let ratio = short_side / text_h;
-        (80.0..=320.0).contains(&ratio)
+        ratio >= 80.0
     };
 
     // Group same-size rectangles once up front. Keep representative-centered groups in
