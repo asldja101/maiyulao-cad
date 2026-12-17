@@ -639,6 +639,113 @@ fn block_looks_like_border_rec(
     matched_full || hits.iter().filter(|&&b| b).count() >= 3
 }
 
+/// Remove large rectangles that merely concatenate several same-size sheet frames.
+///
+/// Some exported Chinese multi-sheet DWGs keep one loose cyan boundary around a 2xN
+/// arrangement of real drawing frames. Treating that outer convenience boundary as a
+/// sheet makes every real frame look like a nested detail and collapses the export to
+/// one unreadable overview. Only demote the container when at least three similar-size
+/// inner rectangles tile a substantial part of it; ordinary title blocks/detail boxes
+/// inside one legitimate sheet do not meet either threshold.
+fn tiled_multi_sheet_container_members(
+    cands: &[FrameCandidate],
+) -> (HashSet<usize>, HashSet<usize>) {
+    fn size_similar(a: (f64, f64, f64, f64), b: (f64, f64, f64, f64)) -> bool {
+        let aw = a.2 - a.0;
+        let ah = a.3 - a.1;
+        let bw = b.2 - b.0;
+        let bh = b.3 - b.1;
+        if aw <= 1e-9 || ah <= 1e-9 || bw <= 1e-9 || bh <= 1e-9 {
+            return false;
+        }
+        let close = |x: f64, y: f64| {
+            let ratio = x.max(y) / x.min(y).max(1e-9);
+            (0.86..=1.16).contains(&ratio)
+        };
+        (close(aw, bw) && close(ah, bh)) || (close(aw, bh) && close(ah, bw))
+    }
+
+    let mut containers = HashSet::new();
+    let mut members = HashSet::new();
+    for (outer_idx, outer) in cands.iter().enumerate() {
+        let outer_area = bbox_area(outer.bbox).max(1e-12);
+        let outer_pad = (outer.bbox.2 - outer.bbox.0).max(outer.bbox.3 - outer.bbox.1) * 0.01;
+        let mut nested: Vec<usize> = Vec::new();
+        for (inner_idx, inner) in cands.iter().enumerate() {
+            if inner_idx == outer_idx {
+                continue;
+            }
+            let inner_area = bbox_area(inner.bbox);
+            let area_ratio = inner_area / outer_area;
+            if !(0.005..0.72).contains(&area_ratio) {
+                continue;
+            }
+            let inter = intersection_area(outer.bbox, inner.bbox);
+            let inside_outer = inner.bbox.0 >= outer.bbox.0 - outer_pad
+                && inner.bbox.1 >= outer.bbox.1 - outer_pad
+                && inner.bbox.2 <= outer.bbox.2 + outer_pad
+                && inner.bbox.3 <= outer.bbox.3 + outer_pad;
+            if inside_outer && inter / inner_area.max(1e-12) > 0.88 {
+                nested.push(inner_idx);
+            }
+        }
+
+        let mut cluster: Vec<usize> = Vec::new();
+        for &seed in &nested {
+            let seed_members: Vec<usize> = nested
+                .iter()
+                .copied()
+                .filter(|&idx| size_similar(cands[seed].bbox, cands[idx].bbox))
+                .collect();
+            if seed_members.len() > cluster.len() {
+                cluster = seed_members;
+            }
+        }
+        let tiled_area: f64 = cluster.iter().map(|&idx| bbox_area(cands[idx].bbox)).sum();
+        if cluster.len() >= 3 && tiled_area / outer_area >= 0.25 {
+            containers.insert(outer_idx);
+            members.extend(cluster);
+        }
+    }
+    (containers, members)
+}
+
+fn passes_frame_geometry_filter(
+    cand: &FrameCandidate,
+    min_side: f64,
+    smart_area: f64,
+    tiled_member_bboxes: &[(f64, f64, f64, f64)],
+) -> bool {
+    let w = cand.bbox.2 - cand.bbox.0;
+    let h = cand.bbox.3 - cand.bbox.1;
+    let tiled_member = tiled_member_bboxes.contains(&cand.bbox);
+    if !tiled_member && (w < min_side || h < min_side) {
+        return false;
+    }
+    let asp_long = w.max(h) / w.min(h).max(1e-9);
+    if !(1.0..=10.0).contains(&asp_long) {
+        return false;
+    }
+    if tiled_member {
+        return true;
+    }
+    let area = w * h;
+    smart_area <= 0.0 || area >= smart_area * 0.002
+}
+
+#[cfg(test)]
+fn drop_tiled_multi_sheet_containers(cands: Vec<FrameCandidate>) -> Vec<FrameCandidate> {
+    let (containers, _) = tiled_multi_sheet_container_members(&cands);
+    if containers.is_empty() {
+        return cands;
+    }
+    cands
+        .into_iter()
+        .enumerate()
+        .filter_map(|(idx, cand)| (!containers.contains(&idx)).then_some(cand))
+        .collect()
+}
+
 /// Deduplicate concentric double-border frames (inner/outer ratio > 0.72 -> keep outer)
 /// and skip small inner sub-rectangles completely nested inside a larger frame.
 fn deduplicate_nested_frames_with_stats(
@@ -1569,22 +1676,25 @@ pub fn detect_frames_from_loaded(
         min_side,
     );
 
+    let (tiled_containers, tiled_members) = tiled_multi_sheet_container_members(&raw_cands);
+    let tiled_member_bboxes: Vec<(f64, f64, f64, f64)> = tiled_members
+        .iter()
+        .map(|&idx| raw_cands[idx].bbox)
+        .collect();
+    let raw_cands: Vec<FrameCandidate> = if tiled_containers.is_empty() {
+        raw_cands
+    } else {
+        raw_cands
+            .into_iter()
+            .enumerate()
+            .filter_map(|(idx, cand)| (!tiled_containers.contains(&idx)).then_some(cand))
+            .collect()
+    };
+
     // Filter geometric aspect ratio & minimum size (allow slightly smaller frames if they carry a full title block)
     let geom_filtered: Vec<FrameCandidate> = raw_cands
         .into_iter()
-        .filter(|c| {
-            let w = c.bbox.2 - c.bbox.0;
-            let h = c.bbox.3 - c.bbox.1;
-            if w < min_side || h < min_side {
-                return false;
-            }
-            let asp_long = w.max(h) / w.min(h).max(1e-9);
-            if !(1.0..=10.0).contains(&asp_long) {
-                return false;
-            }
-            let area = w * h;
-            smart_area <= 0.0 || area >= smart_area * 0.002
-        })
+        .filter(|c| passes_frame_geometry_filter(c, min_side, smart_area, &tiled_member_bboxes))
         .collect();
 
     let (deduped, total_frames_detected_raw, frames_truncated) =
@@ -1711,6 +1821,7 @@ pub fn detect_frames_from_loaded(
             && border_source_counts.get(&cand.source).copied().unwrap_or(0) >= 2
             && (smart_area <= 0.0 || area >= smart_area * 0.10);
         let passes_area = smart_area <= 0.0
+            || tiled_member_bboxes.contains(&cand.bbox)
             || area >= smart_area * 0.015
             || (matched_tb.is_some() && area >= smart_area * 0.002);
         let passes_content =
@@ -4348,6 +4459,70 @@ mod tests {
         assert_eq!(deduped[0].source, "lwpolyline");
         assert_eq!(deduped[1].bbox, (1000.0, 0.0, 1841.0, 594.0));
         assert_eq!(deduped[1].source, "insert:A1");
+    }
+
+    #[test]
+    fn test_tiled_multi_sheet_container_is_not_a_frame() {
+        let mut cands = vec![FrameCandidate {
+            bbox: (0.0, 0.0, 700.0, 700.0),
+            source: "lwpolyline".to_string(),
+            layer: "0".to_string(),
+        }];
+        for row in 0..3 {
+            for col in 0..2 {
+                let x = 35.0 + col as f64 * 330.0;
+                let y = 35.0 + row as f64 * 220.0;
+                cands.push(FrameCandidate {
+                    bbox: (x, y, x + 300.0, y + 190.0),
+                    source: "lwpolyline".to_string(),
+                    layer: "TK".to_string(),
+                });
+            }
+        }
+
+        let filtered = drop_tiled_multi_sheet_containers(cands);
+        assert_eq!(filtered.len(), 6);
+        assert!(filtered.iter().all(|c| c.layer == "TK"));
+        let deduped = deduplicate_nested_frames(filtered);
+        assert_eq!(deduped.len(), 6);
+    }
+
+    #[test]
+    fn test_tiled_member_survives_inflated_extent_filter() {
+        let member = FrameCandidate {
+            bbox: (35.0, 35.0, 335.0, 225.0),
+            source: "lwpolyline".to_string(),
+            layer: "TK".to_string(),
+        };
+        let tiled = [member.bbox];
+        assert!(passes_frame_geometry_filter(&member, 500.0, 4_000_000.0, &tiled));
+        assert!(!passes_frame_geometry_filter(&member, 500.0, 4_000_000.0, &[]));
+    }
+
+    #[test]
+    fn test_two_detail_rectangles_do_not_demote_parent_sheet() {
+        let cands = vec![
+            FrameCandidate {
+                bbox: (0.0, 0.0, 841.0, 594.0),
+                source: "lwpolyline".to_string(),
+                layer: "TK".to_string(),
+            },
+            FrameCandidate {
+                bbox: (80.0, 300.0, 300.0, 500.0),
+                source: "line_rect".to_string(),
+                layer: "0".to_string(),
+            },
+            FrameCandidate {
+                bbox: (380.0, 300.0, 600.0, 500.0),
+                source: "line_rect".to_string(),
+                layer: "0".to_string(),
+            },
+        ];
+        let filtered = drop_tiled_multi_sheet_containers(cands);
+        assert_eq!(filtered.len(), 3);
+        let deduped = deduplicate_nested_frames(filtered);
+        assert_eq!(deduped.len(), 1);
+        assert_eq!(deduped[0].bbox, (0.0, 0.0, 841.0, 594.0));
     }
 
     #[test]
