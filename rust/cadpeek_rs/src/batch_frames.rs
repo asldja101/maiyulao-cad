@@ -1603,6 +1603,7 @@ fn collect_raw_frame_candidates(
     if h_lines.len() >= 2 && v_lines.len() >= 2 {
         let coord_tol = (min_side * 0.015).max(1e-3);
         let gap_tol = (min_side * 0.08).max(1e-2);
+        let raw_v_lines = v_lines.clone();
         let merged_h = merge_collinear_axis_segments(h_lines, coord_tol, gap_tol);
         let merged_v = merge_collinear_axis_segments(v_lines, coord_tol, gap_tol);
         let mut h_lines: Vec<(f64, f64, f64, String)> = merged_h
@@ -1617,20 +1618,26 @@ fn collect_raw_frame_candidates(
         // Sort vertical lines by `vx` ascending so `has_l` / `has_r` use O(log V) binary search
         // instead of O(V) linear scans inside the O(H^2) pair loop!
         v_lines.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let raw_v_endpoint_near = |x_target: f64, y_target: f64, tol: f64| -> bool {
+            raw_v_lines.iter().any(|&(vx, vy0, vy1, _)| {
+                (vx - x_target).abs() <= tol
+                    && ((vy0 - y_target).abs() <= tol || (vy1 - y_target).abs() <= tol)
+            })
+        };
         let has_v_covering = |x_target: f64, ymin: f64, ymax: f64, tol: f64| -> bool {
             let lo = v_lines.partition_point(|v| v.0 < x_target - tol);
             for &(vx, vy0, vy1, _) in &v_lines[lo..] {
                 if vx > x_target + tol {
                     break;
                 }
-                // The vertical sides must terminate near the horizontal pair, not merely
-                // cross it. Otherwise a full-height detail/table side rail validates every
-                // pair of horizontal rows as a separate rectangle (O(H^2) candidates).
-                let reach_slack = (ymax - ymin) * 0.08 + tol;
+                // A frame edge may stitch into a longer collinear line when an outside
+                // segment touches it, so the merged segment only has to cover the pair.
+                // Requiring original endpoint witnesses at both horizontal boundaries keeps
+                // a continuous full-height table rail from validating every row pair.
                 if vy0 <= ymin + tol
                     && vy1 >= ymax - tol
-                    && vy0 >= ymin - reach_slack
-                    && vy1 <= ymax + reach_slack
+                    && raw_v_endpoint_near(x_target, ymin, tol)
+                    && raw_v_endpoint_near(x_target, ymax, tol)
                 {
                     return true;
                 }
@@ -5107,6 +5114,10 @@ mod tests {
                 .unwrap();
             }
         }
+        doc.add_entity(EntityType::Line(Line::from_coords(
+            50.0, 644.0, 0.0, 50.0, 790.0, 0.0,
+        )))
+        .unwrap();
         for (a, b) in [
             ((100_000.0, 0.0), (200_000.0, 0.0)),
             ((200_000.0, 0.0), (200_000.0, 10_000.0)),
