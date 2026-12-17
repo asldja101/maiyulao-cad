@@ -686,10 +686,11 @@ fn tiled_multi_sheet_container_members(
         };
         let short_side = (bbox.2 - bbox.0).abs().min((bbox.3 - bbox.1).abs());
         // Across paper scales, frame short sides cluster around 100-200x annotation
-        // height. Only impose a lower bound: large sheets with small annotation text
-        // are valid, while table-row strips are ordinarily only a few text heights tall.
+        // height, but an A4 sheet annotated with 3-5 mm text is only ~42-70x.
+        // Keep this as a conservative strip rejection floor; continuous-cover checks
+        // above are what reject segmented table rows.
         let ratio = short_side / text_h;
-        ratio >= 80.0
+        ratio >= 30.0
     };
 
     // Group same-size rectangles once up front. Keep representative-centered groups in
@@ -4665,6 +4666,27 @@ mod tests {
         assert!(filtered.iter().all(|c| c.layer == "TK"));
         let deduped = deduplicate_nested_frames(filtered);
         assert_eq!(deduped.len(), 6);
+    }
+
+    #[test]
+    fn test_a4_sheets_with_small_annotation_text_remain_tiled_members() {
+        let mut cands = vec![FrameCandidate {
+            bbox: (0.0, 0.0, 1000.0, 300.0),
+            source: "lwpolyline".to_string(),
+            layer: "0".to_string(),
+        }];
+        for col in 0..3 {
+            let x = 30.0 + col as f64 * 310.0;
+            cands.push(FrameCandidate {
+                bbox: (x, 50.0, x + 297.0, 260.0),
+                source: "lwpolyline".to_string(),
+                layer: "TK".to_string(),
+            });
+        }
+
+        let (containers, members) = tiled_multi_sheet_container_members(&cands, &[3.0]);
+        assert!(containers.contains(&0));
+        assert_eq!(members.len(), 3);
     }
 
     #[test]
