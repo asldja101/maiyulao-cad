@@ -806,7 +806,7 @@ const MEASURE_ARGS: &[ArgSpec] = &[
     flg("block", "--block", None, ArgType::String, false, None, &[], "Optional block name substring filter when instances=true"),
     flg("loops", "--loops", None, ArgType::Boolean, false, Some("false"), &[], "Extract individual closed planar polygon loops with area_m2 and contained_texts"),
     flg("line_faces", "--line-faces", None, ArgType::Boolean, false, Some("false"), &[], "Single-layout LINE faces in scene XY before gap repair, hole deduction and area filters. Use loops for edge sources. CLI requires JSON."),
-    flg("only", "--only", None, ArgType::String, false, None, &["blocks", "lengths"], "Skip area solving and return grouped blocks or Model lengths for one layout",),
+    flg("only", "--only", None, ArgType::String, false, None, &["blocks", "lengths"], "Skip area solving and return grouped blocks or Model lengths in drawing units with separate meter conversion evidence",),
     flg("mixed_faces", "--mixed-faces", None, ArgType::Boolean, false, Some("false"), &[], "Compare current and source-curve faces in bounded single-layout partitions before gap repair and area rules. CLI requires JSON."),
     flg("min_area", "--min-area", None, ArgType::Number, false, Some("0.0"), &[], "Minimum polygon area in CAD squared units when loops=true"),
     flg_cli_only("no_vertices", "--no-vertices", None, ArgType::Boolean, false, Some("false"), &[], "Omit polygon vertex coordinates from --loops output"),
@@ -1066,13 +1066,14 @@ pub static COMMAND_SPECS: &[CommandSpec] = &[
         name: "query",
         mcp_tool_name: "cad_query",
         verb: VerbKind::Query,
-        summary: "Unified search & spatial R*-Tree query: text/regex search (file or catalog dir), geometry filtering, block instance/ATTRIB expansion, or match-by-example (--like-bbox)",
+        summary: "Unified search & spatial R*-Tree query: text/regex search (file or catalog dir), geometry filtering, block instance/ATTRIB expansion, or match-by-example (--like-bbox). Native 2D polyline widths use source-entity units; use --source for vertex widths.",
         output_kind: "json",
         args: QUERY_ARGS,
         json_output_keys: &[
             "ok", "active_layout", "units", "total", "offset", "returned",
             "truncated", "next_offset", "snapshot_version", "entities", "hits", "instances", "matches", "elicitation",
             "count_only", "scope", "groups", "group_by", "degraded", "degraded_reasons",
+            "const_width", "has_varying_width", "width_space", "width_unavailable_reason",
             "status","proposal","evidence","reason","handle_hex","value","optional_attributes","attributes_truncated","witnesses","tolerance","sector",
         ],
         examples: &[
@@ -1092,6 +1093,8 @@ pub static COMMAND_SPECS: &[CommandSpec] = &[
             "ok", "active_layout", "ucs_deg", "total_visible_entities", "total_inserts",
             "total_linear_length", "total_closed_area", "by_block", "by_layer",
             "total_net_area", "total_net_area_m2", "loops", "instances", "elicitation",
+            "units", "units_source", "meters_per_scaled_unit", "scale_source",
+            "length_unit_unavailable_reason", "degraded", "degraded_reasons",
         ],
         examples: &[
             "maiyulao-cad measure drawing.dwg --csv-dir ./bom_csv --json",
