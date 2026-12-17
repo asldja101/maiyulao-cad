@@ -649,6 +649,7 @@ fn block_looks_like_border_rec(
 /// inside one legitimate sheet do not meet either threshold.
 fn tiled_multi_sheet_container_members(
     cands: &[FrameCandidate],
+    text_heights: &[f64],
 ) -> (HashSet<usize>, HashSet<usize>) {
     fn normalized_size(bbox: (f64, f64, f64, f64)) -> (f64, f64) {
         let w = bbox.2 - bbox.0;
@@ -670,6 +671,26 @@ fn tiled_multi_sheet_container_members(
         };
         close(a.0, b.0) && close(a.1, b.1)
     }
+
+    let mut sorted_text_heights: Vec<f64> = text_heights
+        .iter()
+        .copied()
+        .filter(|h| h.is_finite() && *h > 0.0)
+        .collect();
+    sorted_text_heights.sort_by(f64::total_cmp);
+    let median_text_h = (!sorted_text_heights.is_empty())
+        .then(|| sorted_text_heights[sorted_text_heights.len() / 2]);
+    let plausible_sheet_member = |bbox: (f64, f64, f64, f64)| -> bool {
+        let Some(text_h) = median_text_h else {
+            return true;
+        };
+        let short_side = (bbox.2 - bbox.0).abs().min((bbox.3 - bbox.1).abs());
+        // Across paper scales, frame short sides cluster around 100-200x annotation
+        // height. A wide band keeps scaled drawings safe while excluding table strips,
+        // whose row pitch is ordinarily only a few text heights.
+        let ratio = short_side / text_h;
+        (80.0..=320.0).contains(&ratio)
+    };
 
     // Group same-size rectangles once up front. Keep representative-centered groups in
     // a small log-size grid so an unrelated detail rectangle sorted between sheet sizes
@@ -744,7 +765,7 @@ fn tiled_multi_sheet_container_members(
             }
             let inner = &cands[inner_idx];
             let cid = cluster_id[inner_idx];
-            if cid == usize::MAX || cluster_sizes[cid] < 3 {
+            if cid == usize::MAX || cluster_sizes[cid] < 3 || !plausible_sheet_member(inner.bbox) {
                 continue;
             }
             let inner_area = bbox_area(inner.bbox);
@@ -859,7 +880,7 @@ fn passes_frame_geometry_filter(
 
 #[cfg(test)]
 fn drop_tiled_multi_sheet_containers(cands: Vec<FrameCandidate>) -> Vec<FrameCandidate> {
-    let (containers, _) = tiled_multi_sheet_container_members(&cands);
+    let (containers, _) = tiled_multi_sheet_container_members(&cands, &[]);
     if containers.is_empty() {
         return cands;
     }
@@ -1640,7 +1661,21 @@ fn collect_raw_frame_candidates(
                     && raw_v_endpoint_near(x_target, ymin, tol)
                     && raw_v_endpoint_near(x_target, ymax, tol)
                 {
-                    return true;
+                    let merged_edge_ends_here = vy0 >= ymin - tol && vy1 <= ymax + tol;
+                    let longest_raw_cover = raw_v_lines
+                        .iter()
+                        .filter(|&&(rx, ry0, ry1, _)| {
+                            (rx - x_target).abs() <= tol && ry0 < ymax && ry1 > ymin
+                        })
+                        .fold(0.0_f64, |best, &(_, ry0, ry1, _)| {
+                            best.max(ry1.min(ymax) - ry0.max(ymin))
+                        });
+                    // Row-segmented table rails have an endpoint at every row, but no
+                    // single segment covers a multi-row span. Broken sheet borders either
+                    // merge back to the exact edge or contain one substantial segment.
+                    if merged_edge_ends_here || longest_raw_cover >= (ymax - ymin) * 0.45 {
+                        return true;
+                    }
                 }
             }
             false
@@ -1820,7 +1855,8 @@ pub fn detect_frames_from_loaded(
         min_side,
     );
 
-    let (tiled_containers, tiled_members) = tiled_multi_sheet_container_members(&raw_cands);
+    let (tiled_containers, tiled_members) =
+        tiled_multi_sheet_container_members(&raw_cands, &text_heights);
     let tiled_member_bboxes: Vec<(f64, f64, f64, f64)> = tiled_members
         .iter()
         .map(|&idx| raw_cands[idx].bbox)
@@ -4700,15 +4736,18 @@ mod tests {
         let x1 = 330.0;
         let y0 = 300.0;
         let row_h = 1.8;
-        let y1 = y0 + 99.0 * row_h;
         for i in 0..100 {
             let y = y0 + i as f64 * row_h;
             doc.add_entity(EntityType::Line(Line::from_coords(x0, y, 0.0, x1, y, 0.0)))
                 .unwrap();
         }
         for x in [x0, x1] {
-            doc.add_entity(EntityType::Line(Line::from_coords(x, y0, 0.0, x, y1, 0.0)))
-                .unwrap();
+            for i in 0..99 {
+                let ya = y0 + i as f64 * row_h;
+                let yb = ya + row_h;
+                doc.add_entity(EntityType::Line(Line::from_coords(x, ya, 0.0, x, yb, 0.0)))
+                    .unwrap();
+            }
         }
         for text_idx in 0..3 {
             doc.add_entity(EntityType::Text(
