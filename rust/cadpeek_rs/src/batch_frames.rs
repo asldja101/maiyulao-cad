@@ -797,6 +797,37 @@ fn tiled_multi_sheet_container_members(
     (containers, members)
 }
 
+fn frame_collection_min_side(min_side: f64, text_heights: &[f64], insunits: i16) -> f64 {
+    let mut floor = min_side;
+    let mut heights: Vec<f64> = text_heights
+        .iter()
+        .copied()
+        .filter(|h| h.is_finite() && *h > 0.0)
+        .collect();
+    if !heights.is_empty() {
+        heights.sort_by(f64::total_cmp);
+        let median_h = heights[heights.len() / 2];
+        // Sheet short sides are typically ~150-200x median annotation height. Use a
+        // deliberately conservative lower multiple only for candidate discovery; the
+        // stricter global-size filter still applies below unless a tiled-sheet cluster
+        // independently confirms the candidate.
+        let text_scaled_side = median_h * 100.0;
+        if text_scaled_side.is_finite() && text_scaled_side > 0.0 {
+            floor = floor.min(text_scaled_side);
+        }
+    }
+    if let Some(conv) = cad_plugin_api::rule_pack::unit_conversion_from_insunits(insunits) {
+        // Even an A5 sheet is 148 mm short-side; 100 mm is only a discovery floor,
+        // not an acceptance threshold. It keeps distant survey geometry from making
+        // ordinary paper-size line frames invisible when no usable text height exists.
+        let physical_floor = 0.1 / conv.len_to_m;
+        if physical_floor.is_finite() && physical_floor > 0.0 {
+            floor = floor.min(physical_floor);
+        }
+    }
+    floor
+}
+
 fn passes_frame_geometry_filter(
     cand: &FrameCandidate,
     min_side: f64,
@@ -1760,6 +1791,9 @@ pub fn detect_frames_from_loaded(
         1e-3
     };
 
+    let text_heights: Vec<f64> = inspect.texts.iter().map(|t| t.height).collect();
+    let collection_min_side =
+        frame_collection_min_side(min_side, &text_heights, doc.header.insertion_units);
     let raw_cands = collect_raw_frame_candidates(
         doc,
         &ents,
@@ -1768,7 +1802,7 @@ pub fn detect_frames_from_loaded(
         cos_a,
         sin_a,
         do_rot,
-        min_side,
+        collection_min_side,
     );
 
     let (tiled_containers, tiled_members) = tiled_multi_sheet_container_members(&raw_cands);
@@ -4673,6 +4707,13 @@ mod tests {
     }
 
     #[test]
+    fn test_text_scaled_collection_floor_ignores_distant_outliers() {
+        assert_eq!(frame_collection_min_side(91_316.0, &[324.7], 0), 32_470.0);
+        assert_eq!(frame_collection_min_side(91_316.0, &[], 0), 91_316.0);
+        assert_eq!(frame_collection_min_side(91_316.0, &[], 4), 100.0);
+    }
+
+    #[test]
     fn test_two_detail_rectangles_do_not_demote_parent_sheet() {
         let cands = vec![
             FrameCandidate {
@@ -4979,6 +5020,70 @@ mod tests {
 
         let _ = fs::remove_file(&src_dxf);
         let _ = fs::remove_dir_all(&out_dwg_dir);
+    }
+
+    #[test]
+    fn test_line_frames_survive_distant_survey_geometry() {
+        use acadrust::entities::{Line, LwPolyline, LwVertex, Text};
+        use acadrust::Vector3;
+
+        let mut doc = CadDocument::new();
+        doc.header.insertion_units = 4;
+        let mut outer = LwPolyline::new();
+        outer.is_closed = true;
+        outer.vertices = vec![
+            LwVertex::from_coords(0.0, 0.0),
+            LwVertex::from_coords(2800.0, 0.0),
+            LwVertex::from_coords(2800.0, 700.0),
+            LwVertex::from_coords(0.0, 700.0),
+        ];
+        doc.add_entity(EntityType::LwPolyline(outer)).unwrap();
+
+        for (sheet_idx, x0) in [50.0, 950.0, 1850.0].into_iter().enumerate() {
+            let x1 = x0 + 841.0;
+            let y0 = 50.0;
+            let y1 = 644.0;
+            for (a, b) in [
+                ((x0, y0), (x1, y0)),
+                ((x0, y1), (x1, y1)),
+                ((x0, y0), (x0, y1)),
+                ((x1, y0), (x1, y1)),
+            ] {
+                doc.add_entity(EntityType::Line(Line::from_coords(
+                    a.0, a.1, 0.0, b.0, b.1, 0.0,
+                )))
+                .unwrap();
+            }
+            for text_idx in 0..3 {
+                doc.add_entity(EntityType::Text(
+                    Text::with_value(
+                        format!("S{}-{text_idx}", sheet_idx + 1),
+                        Vector3::new(x0 + 100.0, y0 + 100.0 + text_idx as f64 * 30.0, 0.0),
+                    )
+                    .with_height(3.0),
+                ))
+                .unwrap();
+            }
+        }
+        for (a, b) in [
+            ((100_000.0, 0.0), (200_000.0, 0.0)),
+            ((200_000.0, 0.0), (200_000.0, 10_000.0)),
+            ((200_000.0, 10_000.0), (100_000.0, 0.0)),
+        ] {
+            doc.add_entity(EntityType::Line(Line::from_coords(
+                a.0, a.1, 0.0, b.0, b.1, 0.0,
+            )))
+            .unwrap();
+        }
+
+        let probe = crate::ProbeInfo::default();
+        let ins = inspect_doc_rs("line_frames_test.dxf", &doc, probe, "Model", false).unwrap();
+        assert!(ins.bbox.as_ref().map(|b| b.width).unwrap_or(0.0) > 100_000.0);
+        let fr =
+            detect_frames_from_loaded("line_frames_test.dxf", &doc, &ins, "Model", false).unwrap();
+        assert_eq!(fr.frame_count, 3);
+        assert!(fr.frames.iter().all(|f| (f.width - 841.0).abs() < 0.01));
+        assert!(fr.frames.iter().all(|f| (f.height - 594.0).abs() < 0.01));
     }
 
     #[test]
