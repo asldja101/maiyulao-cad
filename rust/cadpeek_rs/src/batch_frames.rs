@@ -765,6 +765,7 @@ fn tiled_multi_sheet_container_members(
             [outer.bbox.2 + outer_pad, outer.bbox.3 + outer_pad],
         );
         let mut nested_by_cluster: HashMap<usize, Vec<usize>> = HashMap::new();
+        let mut nested_sheet_candidates: Vec<usize> = Vec::new();
         for hit in rt.locate_in_envelope_intersecting(outer_env) {
             let inner_idx = hit.data;
             if inner_idx == outer_idx {
@@ -772,7 +773,8 @@ fn tiled_multi_sheet_container_members(
             }
             let inner = &cands[inner_idx];
             let cid = cluster_id[inner_idx];
-            if cid == usize::MAX || cluster_sizes[cid] < 3 || !plausible_sheet_member(inner.bbox) {
+            let cluster_valid = cid != usize::MAX && cluster_sizes[cid] >= 3;
+            if !plausible_sheet_member(inner.bbox) {
                 continue;
             }
             let inner_area = bbox_area(inner.bbox);
@@ -786,7 +788,10 @@ fn tiled_multi_sheet_container_members(
                 && inner.bbox.2 <= outer.bbox.2 + outer_pad
                 && inner.bbox.3 <= outer.bbox.3 + outer_pad;
             if inside_outer && inter / inner_area.max(1e-12) > 0.88 {
-                nested_by_cluster.entry(cid).or_default().push(inner_idx);
+                nested_sheet_candidates.push(inner_idx);
+                if cluster_valid {
+                    nested_by_cluster.entry(cid).or_default().push(inner_idx);
+                }
             }
         }
 
@@ -824,6 +829,30 @@ fn tiled_multi_sheet_container_members(
             }
         }
         if best_members.len() >= 3 && best_nonoverlap_area / outer_area >= 0.25 {
+            // The three-member similar-size cluster proves that this is a tiled set,
+            // but mixed paper sizes can add smaller or larger sheets outside that
+            // cluster. Include non-overlapping plausible nested sheets in ownership
+            // and tiled-member filtering without letting them weaken the proof.
+            let mut tiling_members = best_members.clone();
+            let mut extra_members: Vec<usize> = nested_sheet_candidates
+                .iter()
+                .copied()
+                .filter(|idx| !best_members.contains(idx))
+                .collect();
+            extra_members
+                .sort_by(|&a, &b| bbox_area(cands[b].bbox).total_cmp(&bbox_area(cands[a].bbox)));
+            for idx in extra_members {
+                let area = bbox_area(cands[idx].bbox);
+                let duplicate = tiling_members.iter().any(|&prior| {
+                    let prior_area = bbox_area(cands[prior].bbox);
+                    let inter = intersection_area(cands[idx].bbox, cands[prior].bbox);
+                    inter / area.min(prior_area).max(1e-12) > 0.35
+                });
+                if !duplicate {
+                    tiling_members.push(idx);
+                }
+            }
+
             // A real sheet can contain several large detail rectangles, but then its
             // title-block and notes remain outside those details. A loose container
             // around independently tiled sheets has nearly all annotation inside the
@@ -839,7 +868,7 @@ fn tiled_multi_sheet_container_members(
                 if !inside_outer {
                     continue;
                 }
-                let inside_member = best_members.iter().any(|&member_idx| {
+                let inside_member = tiling_members.iter().any(|&member_idx| {
                     let b = cands[member_idx].bbox;
                     t.cx >= b.0 && t.cy >= b.1 && t.cx <= b.2 && t.cy <= b.3
                 });
@@ -851,7 +880,7 @@ fn tiled_multi_sheet_container_members(
                 continue;
             }
             containers.insert(outer_idx);
-            members.extend(best_members);
+            members.extend(tiling_members);
         }
     }
     (containers, members)
@@ -4731,6 +4760,39 @@ mod tests {
         let (containers, members) = tiled_multi_sheet_container_members(&cands, &[annotation]);
         assert!(containers.contains(&0));
         assert_eq!(members.len(), 3);
+    }
+
+    #[test]
+    fn test_mixed_size_tiled_sheets_include_singleton_size_in_annotation_ownership() {
+        let mut cands = vec![FrameCandidate {
+            bbox: (0.0, 0.0, 720.0, 500.0),
+            source: "lwpolyline".to_string(),
+            layer: "0".to_string(),
+        }];
+        for (x, y) in [(30.0, 260.0), (370.0, 260.0), (30.0, 30.0)] {
+            cands.push(FrameCandidate {
+                bbox: (x, y, x + 300.0, y + 210.0),
+                source: "lwpolyline".to_string(),
+                layer: "TK".to_string(),
+            });
+        }
+        cands.push(FrameCandidate {
+            bbox: (370.0, 60.0, 582.0, 210.0),
+            source: "lwpolyline".to_string(),
+            layer: "TK".to_string(),
+        });
+        let mut texts = vec![
+            text_at(40.0, 270.0, 3.0),
+            text_at(380.0, 270.0, 3.0),
+            text_at(40.0, 40.0, 3.0),
+        ];
+        for row in 0..3 {
+            texts.push(text_at(380.0, 70.0 + row as f64 * 10.0, 3.0));
+        }
+
+        let (containers, members) = tiled_multi_sheet_container_members(&cands, &texts);
+        assert!(containers.contains(&0));
+        assert_eq!(members.len(), 4);
     }
 
     #[test]
