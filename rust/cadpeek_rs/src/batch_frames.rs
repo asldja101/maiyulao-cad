@@ -649,7 +649,7 @@ fn block_looks_like_border_rec(
 /// inside one legitimate sheet do not meet either threshold.
 fn tiled_multi_sheet_container_members(
     cands: &[FrameCandidate],
-    text_heights: &[f64],
+    texts: &[TextItem],
 ) -> (HashSet<usize>, HashSet<usize>) {
     fn normalized_size(bbox: (f64, f64, f64, f64)) -> (f64, f64) {
         let w = bbox.2 - bbox.0;
@@ -672,9 +672,9 @@ fn tiled_multi_sheet_container_members(
         close(a.0, b.0) && close(a.1, b.1)
     }
 
-    let mut sorted_text_heights: Vec<f64> = text_heights
+    let mut sorted_text_heights: Vec<f64> = texts
         .iter()
-        .copied()
+        .map(|t| t.height)
         .filter(|h| h.is_finite() && *h > 0.0)
         .collect();
     sorted_text_heights.sort_by(f64::total_cmp);
@@ -748,6 +748,12 @@ fn tiled_multi_sheet_container_members(
         })
         .collect();
     let rt = RTree::bulk_load(rt_items);
+    let text_rt_items: Vec<GeomWithData<Rectangle<[f64; 2]>, usize>> = texts
+        .iter()
+        .enumerate()
+        .map(|(idx, t)| GeomWithData::new(Rectangle::from_corners([t.cx, t.cy], [t.cx, t.cy]), idx))
+        .collect();
+    let text_rt = RTree::bulk_load(text_rt_items);
 
     let mut containers = HashSet::new();
     let mut members = HashSet::new();
@@ -818,6 +824,32 @@ fn tiled_multi_sheet_container_members(
             }
         }
         if best_members.len() >= 3 && best_nonoverlap_area / outer_area >= 0.25 {
+            // A real sheet can contain several large detail rectangles, but then its
+            // title-block and notes remain outside those details. A loose container
+            // around independently tiled sheets has nearly all annotation inside the
+            // member sheets. Treat repeated annotation outside the members as proof
+            // that the parent still carries content which must not be cropped away.
+            let mut outside_member_texts = 0usize;
+            for hit in text_rt.locate_in_envelope_intersecting(outer_env) {
+                let t = &texts[hit.data];
+                let inside_outer = t.cx >= outer.bbox.0
+                    && t.cy >= outer.bbox.1
+                    && t.cx <= outer.bbox.2
+                    && t.cy <= outer.bbox.3;
+                if !inside_outer {
+                    continue;
+                }
+                let inside_member = best_members.iter().any(|&member_idx| {
+                    let b = cands[member_idx].bbox;
+                    t.cx >= b.0 && t.cy >= b.1 && t.cx <= b.2 && t.cy <= b.3
+                });
+                if !inside_member {
+                    outside_member_texts += 1;
+                }
+            }
+            if outside_member_texts >= 3 {
+                continue;
+            }
             containers.insert(outer_idx);
             members.extend(best_members);
         }
@@ -1857,7 +1889,7 @@ pub fn detect_frames_from_loaded(
     );
 
     let (tiled_containers, tiled_members) =
-        tiled_multi_sheet_container_members(&raw_cands, &text_heights);
+        tiled_multi_sheet_container_members(&raw_cands, &inspect.texts);
     let tiled_member_bboxes: Vec<(f64, f64, f64, f64)> = tiled_members
         .iter()
         .map(|&idx| raw_cands[idx].bbox)
@@ -4558,6 +4590,14 @@ pub fn search_dir_or_catalog_paged_rs(
 mod tests {
     use super::*;
 
+    fn text_at(x: f64, y: f64, height: f64) -> TextItem {
+        let mut text = TextItem::default();
+        text.cx = x;
+        text.cy = y;
+        text.height = height;
+        text
+    }
+
     fn mk_entry(idx: usize, no: &str, title: &str, table_titles: Vec<&str>) -> CatalogEntry {
         let mut fields = std::collections::BTreeMap::new();
         fields.insert("设计".to_string(), "张三".to_string());
@@ -4684,9 +4724,45 @@ mod tests {
             });
         }
 
-        let (containers, members) = tiled_multi_sheet_container_members(&cands, &[3.0]);
+        let mut annotation = TextItem::default();
+        annotation.cx = 100.0;
+        annotation.cy = 100.0;
+        annotation.height = 3.0;
+        let (containers, members) = tiled_multi_sheet_container_members(&cands, &[annotation]);
         assert!(containers.contains(&0));
         assert_eq!(members.len(), 3);
+    }
+
+    #[test]
+    fn test_detail_boxes_with_sheet_annotation_outside_do_not_demote_parent() {
+        let mut cands = vec![FrameCandidate {
+            bbox: (0.0, 0.0, 841.0, 594.0),
+            source: "lwpolyline".to_string(),
+            layer: "TK".to_string(),
+        }];
+        for col in 0..3 {
+            let x = 50.0 + col as f64 * 260.0;
+            cands.push(FrameCandidate {
+                bbox: (x, 200.0, x + 220.0, 400.0),
+                source: "line_rect".to_string(),
+                layer: "detail".to_string(),
+            });
+        }
+        let mut texts = Vec::new();
+        for col in 0..3 {
+            let x = 60.0 + col as f64 * 260.0;
+            for row in 0..20 {
+                texts.push(text_at(x, 205.0 + row as f64 * 9.0, 3.0));
+            }
+        }
+        // The parent sheet still carries its title block and notes outside the details.
+        for idx in 0..4 {
+            texts.push(text_at(650.0, 40.0 + idx as f64 * 12.0, 3.0));
+        }
+
+        let (containers, members) = tiled_multi_sheet_container_members(&cands, &texts);
+        assert!(containers.is_empty());
+        assert!(members.is_empty());
     }
 
     #[test]
