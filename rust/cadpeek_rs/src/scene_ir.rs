@@ -6825,7 +6825,9 @@ fn entity_page<'a, Row>(
     }
 
     let anchor_xy = |e: &SceneEntity| -> (f64, f64) {
-        if let Some(p) = e.points.first() {
+        if let Some(c) = e.multileader.as_deref().and_then(|m| m.content_at) {
+            (c[0], c[1])
+        } else if let Some(p) = e.points.first() {
             (p[0], p[1])
         } else {
             (e.bbox[0], e.bbox[1])
