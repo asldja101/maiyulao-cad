@@ -32,7 +32,7 @@
 
 ## 先看实录
 
-![一句话让 AI 拆摩托车发动机工程图，本地运行实录](./docs/m125-deepseek.gif)
+https://github.com/user-attachments/assets/04b0af93-0294-40e9-92b3-a1fdfdd9d2da
 
 - **一句话画出 180㎡ 三室一厅户型图**，画完直接算量：[知乎视频](https://www.zhihu.com/pin/2116471745997809290)
 - **一句话把摩托车发动机拆成 6 张工程图纸**：[小红书视频](https://www.xiaohongshu.com/explore/6b21f6cc000000000f03074a)
