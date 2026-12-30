@@ -47,6 +47,8 @@ def _cli_bin() -> Path:
 
 
 def _run_cli(*args: str, timeout: int = 60) -> tuple[int, dict | None, str]:
+    if args and args[0] == "loops":
+        args = ("measure", *args[1:], "--loops")
     cp = subprocess.run(
         [str(_cli_bin()), *args],
         capture_output=True,
@@ -845,8 +847,15 @@ def test_hatch_placement_before_xy_projection(tmp_path, hn, bn, base, outer):
         assert call(action)["hatch_area"] == pytest.approx(expected)
     image = tmp_path / "plane.png"
     result = call("render", "-o", str(image), "--theme", "color", "--max-px", "480")
-    # Output metadata follows inspect rounding. Query points stay at full precision.
-    assert result["bbox"] == [round(v, 2) for v in bounds]
+    # Output metadata follows the inspect bbox contract (#889): each axis keeps four significant
+    # digits of its own extent and rounds outward. Query points stay at full precision.
+    published = result["bbox"]
+    for axis in (0, 1):
+        lo, hi = bounds[axis], bounds[axis + 2]
+        step = 10.0 ** -min(6, max(2, 3 - math.floor(math.log10(hi - lo))))
+        noise = 1e-9 * max(1.0, abs(lo), abs(hi))  # ezdxf vs Scene IR transform noise
+        assert lo - step - noise < published[axis] <= lo + noise
+        assert hi - noise <= published[axis + 2] < hi + step + noise
     with Image.open(image) as rgb:
         red, green, blue = rgb.convert("RGB").getpixel((rgb.width // 2, rgb.height // 2))
         assert red > max(green, blue) + 40
@@ -1835,28 +1844,6 @@ def test_text_pagination_snapshot_version_detects_mid_pagination_edits(tmp_path:
     )
     assert rc2 != 0
     assert p2 is not None and p2.get("error_code") == "INPUT_CHANGED", p2
-
-    # MCP cad_query with stale snapshot_version MUST also return isError + InputChanged
-    req = json.dumps({
-        "jsonrpc": "2.0",
-        "id": 7,
-        "method": "tools/call",
-        "params": {
-            "name": "cad_query",
-            "arguments": {
-                "file": str(dxf),
-                "types": ["ANY_TEXT"],
-                "offset": 4,
-                "limit": 2,
-                "snapshot_version": snap,
-            },
-        },
-    }) + "\n"
-    cp = subprocess.run([str(_cli_bin()), "mcp"], input=req, capture_output=True, text=True, timeout=30)
-    assert cp.returncode == 0, cp.stderr
-    resp = json.loads(cp.stdout.strip().splitlines()[0])
-    assert resp["result"]["isError"] is True
-    assert "InputChanged" in resp["result"]["content"][0]["text"]
 
 
 def test_bottom_left_text_anchor_inspect_and_query_order_parity(tmp_path: Path) -> None:

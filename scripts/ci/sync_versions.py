@@ -3,18 +3,27 @@
 
 Tier A (Source & Plugin Manifests — MUST all equal `rust/cadpeek_rs/Cargo.toml` package.version):
   1.  rust/cadpeek_rs/Cargo.toml
-  2.  rust/crates/cad-plugin-api/Cargo.toml
-  3.  rust/crates/cad-enablers/Cargo.toml
-  4.  rust/crates/cad-standards/Cargo.toml
-  5.  rust/crates/cad-sidecar/Cargo.toml
-  6.  pyproject.toml
-  7.  package.json
-  8.  server.json (top-level `version`)
-  9.  gemini-extension.json
-  10. .claude-plugin/plugin.json
-  11. .claude-plugin/marketplace.json (`plugins[0].version`)
-  12. .codex-plugin/plugin.json
-  13. .cursor-plugin/plugin.json
+  2.  rust/crates/cad-kernel/Cargo.toml
+  3.  rust/crates/cad-plugin-api/Cargo.toml
+  4.  rust/crates/cad-shx/Cargo.toml
+  5.  rust/crates/cad-render-assets/Cargo.toml
+  6.  rust/crates/cad-runtime/Cargo.toml
+  7.  rust/crates/cad-enablers/Cargo.toml
+  8.  rust/crates/cad-standards/Cargo.toml
+  9.  rust/crates/cad-sidecar/Cargo.toml
+  10. rust/crates/cad-scene-ir/Cargo.toml
+  11. rust/crates/cad-vm/Cargo.toml
+  12. rust/crates/cad-json-projection/Cargo.toml
+  13. rust/crates/cad-web/Cargo.toml
+  14. pyproject.toml
+  15. rust/cadpeek_rs/pyproject.toml
+  16. package.json
+  17. server.json (top-level `version`)
+  18. gemini-extension.json
+  19. .claude-plugin/plugin.json
+  20. .claude-plugin/marketplace.json (`plugins[0].version`)
+  21. .codex-plugin/plugin.json
+  22. .cursor-plugin/plugin.json
 
 Tier B (Published Release Binary Installers & Pinned SHA-256 Checksums):
   1. Formula/maiyulao-cad.rb
@@ -45,9 +54,21 @@ CARGO_MANIFESTS = [
     "rust/cadpeek_rs/Cargo.toml",
     "rust/crates/cad-kernel/Cargo.toml",
     "rust/crates/cad-plugin-api/Cargo.toml",
+    "rust/crates/cad-shx/Cargo.toml",
+    "rust/crates/cad-render-assets/Cargo.toml",
+    "rust/crates/cad-runtime/Cargo.toml",
     "rust/crates/cad-enablers/Cargo.toml",
     "rust/crates/cad-standards/Cargo.toml",
     "rust/crates/cad-sidecar/Cargo.toml",
+    "rust/crates/cad-scene-ir/Cargo.toml",
+    "rust/crates/cad-vm/Cargo.toml",
+    "rust/crates/cad-json-projection/Cargo.toml",
+    "rust/crates/cad-web/Cargo.toml",
+]
+
+PYPROJECT_MANIFESTS = [
+    "pyproject.toml",
+    "rust/cadpeek_rs/pyproject.toml",
 ]
 
 JSON_TOP_VERSION_MANIFESTS = [
@@ -57,6 +78,24 @@ JSON_TOP_VERSION_MANIFESTS = [
     ".claude-plugin/plugin.json",
     ".codex-plugin/plugin.json",
     ".cursor-plugin/plugin.json",
+]
+
+CLAUDE_MARKETPLACE_MANIFEST = ".claude-plugin/marketplace.json"
+
+TIER_B_INSTALLER_FILES = [
+    "Formula/maiyulao-cad.rb",
+    "install.sh",
+    "install.ps1",
+    "npm/scripts/postinstall.js",
+]
+
+# Single source of truth for every manifest/installer file managed by this script.
+ALL_MANAGED_FILES = [
+    *CARGO_MANIFESTS,
+    *PYPROJECT_MANIFESTS,
+    *JSON_TOP_VERSION_MANIFESTS,
+    CLAUDE_MARKETPLACE_MANIFEST,
+    *TIER_B_INSTALLER_FILES,
 ]
 
 ALL_TARGETS = [
@@ -235,14 +274,15 @@ def check_versions(require_tag_match: bool = False) -> int:
     tier_a: dict[str, str] = {}
     for rel in CARGO_MANIFESTS:
         tier_a[rel] = _read_toml_package_version(REPO / rel)
-    tier_a["pyproject.toml"] = _read_toml_package_version(REPO / "pyproject.toml")
+    for rel in PYPROJECT_MANIFESTS:
+        tier_a[rel] = _read_toml_package_version(REPO / rel)
 
     for rel in JSON_TOP_VERSION_MANIFESTS:
         data = json.loads((REPO / rel).read_text(encoding="utf-8"))
         tier_a[rel] = str(data.get("version", ""))
 
-    claude_mkt = json.loads((REPO / ".claude-plugin/marketplace.json").read_text(encoding="utf-8"))
-    tier_a[".claude-plugin/marketplace.json"] = str((claude_mkt.get("plugins") or [{}])[0].get("version", ""))
+    claude_mkt = json.loads((REPO / CLAUDE_MARKETPLACE_MANIFEST).read_text(encoding="utf-8"))
+    tier_a[CLAUDE_MARKETPLACE_MANIFEST] = str((claude_mkt.get("plugins") or [{}])[0].get("version", ""))
 
     for rel, ver in tier_a.items():
         if ver != canonical:
@@ -288,18 +328,18 @@ def bump_tier_a(new_ver: str) -> int:
     if not SEMVER_RE.match(new_ver):
         print(f"Invalid semver: {new_ver!r}", file=sys.stderr)
         return 2
-    for rel in [*CARGO_MANIFESTS, "pyproject.toml"]:
+    for rel in [*CARGO_MANIFESTS, *PYPROJECT_MANIFESTS]:
         _write_toml_package_version(REPO / rel, new_ver)
     for rel in JSON_TOP_VERSION_MANIFESTS:
         p = REPO / rel
         data = json.loads(p.read_text(encoding="utf-8"))
         data["version"] = new_ver
         p.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    cm = REPO / ".claude-plugin/marketplace.json"
+    cm = REPO / CLAUDE_MARKETPLACE_MANIFEST
     cm_data = json.loads(cm.read_text(encoding="utf-8"))
     cm_data["plugins"][0]["version"] = new_ver
     cm.write_text(json.dumps(cm_data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    print(f"Bumped all 13 Tier-A manifests to {new_ver}")
+    print(f"Bumped all {len(CARGO_MANIFESTS) + len(PYPROJECT_MANIFESTS) + len(JSON_TOP_VERSION_MANIFESTS) + 1} Tier-A manifests to {new_ver}")
     return check_versions(require_tag_match=False)
 
 

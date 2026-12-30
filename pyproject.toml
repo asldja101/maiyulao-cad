@@ -4,11 +4,11 @@ build-backend = "maturin"
 
 [project]
 name = "maiyulao-cad"
-version = "11.4.1"
+version = "13.5.0"
 description = "Maiyulao CAD (卖鱼佬看图王) — DWG/DXF viewer, editor & quantity takeoff (BOM) MCP server: fake dimension audit, vector PDF/SVG export, pure Rust, no AutoCAD or ODA."
 readme = "README.md"
 requires-python = ">=3.10"
-license = {text = "MIT"}
+license = {text = "AGPL-3.0-only"}
 authors = [
     {name = "Maiyulao CAD Contributors"},
 ]
@@ -17,7 +17,7 @@ classifiers = [
     "Development Status :: 5 - Production/Stable",
     "Intended Audience :: Developers",
     "Intended Audience :: Manufacturing",
-    "License :: OSI Approved :: MIT License",
+    "License :: OSI Approved :: GNU Affero General Public License v3",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.10",
@@ -39,12 +39,12 @@ Documentation = "https://github.com/daugf2527/maiyulao-cad#readme"
 
 [project.optional-dependencies]
 dev = [
-    "pytest>=8.0.0",
-    "ezdxf>=1.4.0",
+    "pytest>=9.2.0",
+    "ezdxf>=1.4.5",
     "shapely>=2",
-    "networkx>=3",
-    "pymupdf>=1.24.0",
-    "Pillow>=10.0.0",
+    "networkx>=3.4.2",
+    "pymupdf>=1.28.2",
+    "Pillow>=12.3.0",
     "numpy>=1.26.0",
 ]
 
@@ -57,6 +57,13 @@ include = [
     "README.md", "README_ZH.md", "LICENSE",
     { path = "rust/crates/geo-compat/Cargo.toml", format = "sdist" },
     { path = "rust/crates/geo-compat/src/*.rs", format = "sdist" },
+    { path = "rust/crates/rstar-compat/Cargo.toml", format = "sdist" },
+    { path = "rust/crates/rstar-compat/src/*.rs", format = "sdist" },
+    { path = "rust/crates/cad-web/Cargo.toml", format = "sdist" },
+    { path = "rust/crates/cad-web/build.rs", format = "sdist" },
+    { path = "rust/crates/cad-web/src/**/*.rs", format = "sdist" },
+    { path = "rust/crates/cad-web/assets/**/*", format = "sdist" },
+    { path = "scripts/eval/agent_ab/compiler.d.ts", format = "sdist" },
     { path = "examples/*", format = "sdist" },
 ]
 

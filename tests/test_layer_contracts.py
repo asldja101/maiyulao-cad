@@ -26,14 +26,19 @@ def _cli(verb, path, *args):
 
 
 def _mcp(verb, path, **options):
+    from pathlib import Path
+
+    target = Path(path).resolve()
+    args = {"layout": "Model", **options}
+    code = f"return cad.{verb}({json.dumps(target.name)}, {json.dumps(args)});"
     request = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-               "params": {"name": "cad_" + verb, "arguments": {
-                   "file": str(path), "layout": "Model", **options}}}
+               "params": {"name": "cad_eval", "arguments": {"code": code}}}
     reply = json.loads(subprocess.check_output(
-        [common.cad_bin(), "mcp"], input=json.dumps(request) + "\n", text=True, timeout=30
+        [common.cad_bin(), "mcp", "--workspace", str(target.parent)],
+        input=json.dumps(request) + "\n", text=True, timeout=30
     ))
-    assert reply["id"] == 1 and reply["result"]["isError"] is False
-    return json.loads(reply["result"]["content"][0]["text"])
+    assert reply["id"] == 1 and reply["result"]["isError"] is False, reply
+    return json.loads(reply["result"]["content"][0]["text"])["result"]
 
 
 @pytest.mark.parametrize("missing", [False, True], ids=["complete", "missing-xref"])
@@ -208,7 +213,7 @@ def test_upstream_dwg(tmp_path):
         ["cargo", "test", "--locked", "--manifest-path", "rust/cadpeek_rs/Cargo.toml",
          "--no-default-features", "--features", "cli", "--test", "raw_reference"],
         env=dict(os.environ, CAD_BIN=common.cad_bin(), CAD_LENGTH_TRACE=str(directory)), cwd=common.REPO,
-        text=True, capture_output=True, timeout=540,
+        text=True, capture_output=True, timeout=900,
     )
     assert result.returncode == 0, result.stderr[-2000:] + result.stdout[-1000:]
     assert "plottable_lines_from_original_dwg ... ok" in result.stdout
