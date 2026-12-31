@@ -99,3 +99,22 @@ DeepSeek Harness（DSH）生态包含两条完全不同的路径：
      2. 公开仓库需添加 GitHub Topic `dsh-plugin`，README 需写明 `dsh plugin --profile web add <package>` 安装命令。
      3. 建议发布到公共 **npm** 源（主推分发方式），然后在 `dsh plugin --profile demo add` 实机验证状态为 `ACTIVE` 后提交到 `dsh-plugin.org`。
    - **推荐做法**：待 npm 账号注册打通后，可新建一个轻量包装包（如 `dsh-maiyulao-cad`），通过 `apply(ctx)` 自动拉起并注册 `maiyulao-cad mcp`，即可正式进入 DSH 原生插件目录。
+
+## 渠道全开清单（主人号一次性设置，2026-12-31）
+
+发版工作流各渠道 job 都已写好，靠仓库变量+密钥开关。主人号在
+Settings → Secrets and variables → Actions 里设：
+
+| 变量 | 值 | 配套密钥 |
+|---|---|---|
+| ENABLE_PYPI_PUBLISH | true | 无（OIDC Trusted Publishing） |
+| ENABLE_NPM_PUBLISH | true | NPM_TOKEN（npm 账号 maiyulaocad 的 publish token） |
+| ENABLE_SYNC_BACK | true | 无（GITHUB_TOKEN 写 main） |
+| ENABLE_MCP_REGISTRY_PUBLISH | true | 无（GitHub OIDC） |
+| ENABLE_HOMEBREW_TAP_SYNC | true | HOMEBREW_TAP_TOKEN（对 daugf2527/homebrew-tap 有 contents:write 的 PAT） |
+| ENABLE_WINGET_RELEASE | 首个 winget-pkgs PR 合并后再开 | WINGET_TOKEN（public_repo PAT） |
+| ENABLE_CRATES_PUBLISH | 暂不开 | acadrust git 依赖未发布到 crates.io，开了必失败 |
+
+设完跑 `python3 scripts/channel_version_watch.py` 验证各渠道版本对齐。
+LobeHub 不在发版流水线内：合并 lhm.plugin.json 后主人号用
+@lobehub/market-cli claim + publish 一次，之后每版 publish 跟版。
